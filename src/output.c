@@ -49,8 +49,10 @@ unsigned int stdio_traced = 0;
 int output_json = 0;
 
 static FILE *json_stream;
+static unsigned long json_output_id;
 
 #define JSON_PROTOCOL "gnu-make-json-v1"
+#define JSON_OUTPUT_CHUNK_SIZE 65536
 
 static void
 json_string (FILE *stream, const char *value, size_t length)
@@ -170,6 +172,54 @@ json_output (const char *target, int is_err, const char *text, size_t length)
   fputs (",\"text\":", json_stream);
   json_string (json_stream, text, length);
   json_event_end ();
+}
+
+/* Return a chunk length which does not split a valid UTF-8 sequence.  */
+static size_t
+json_chunk_length (const char *text, size_t length)
+{
+  size_t chunk;
+
+  if (length <= JSON_OUTPUT_CHUNK_SIZE)
+    return length;
+
+  chunk = JSON_OUTPUT_CHUNK_SIZE;
+  while (chunk > 0 && ((unsigned char) text[chunk] & 0xc0) == 0x80)
+    --chunk;
+
+  return chunk ? chunk : JSON_OUTPUT_CHUNK_SIZE;
+}
+
+/* Emit a contiguous section of recipe output in bounded chunks.  Unlike
+   Make's own messages, this preserves multi-line and structured output as
+   one reassemblable payload.  */
+static void
+json_output_group (const char *target, int is_err, const char *text,
+                   size_t length)
+{
+  unsigned long output_id = ++json_output_id;
+  unsigned long chunk = 0;
+
+  while (length)
+    {
+      size_t chunk_length = json_chunk_length (text, length);
+
+      json_event_start (is_err ? "diagnostic" : "output");
+      if (target)
+        json_target (target);
+      fputs (",\"stream\":", json_stream);
+      json_string (json_stream, is_err ? "stderr" : "stdout",
+                   is_err ? 6 : 6);
+      fprintf (json_stream, ",\"output_id\":%lu,\"chunk\":%lu,"
+               "\"is_final\":%s,\"text\":", output_id, chunk,
+               chunk_length == length ? "true" : "false");
+      json_string (json_stream, text, chunk_length);
+      json_event_end ();
+
+      text += chunk_length;
+      length -= chunk_length;
+      ++chunk;
+    }
 }
 
 static void
@@ -463,19 +513,26 @@ json_pump_from_tmp (int from, const char *target, int is_err)
       for (i = 0; i < used; ++i)
         if (buffer[i] == '\n')
           {
-            size_t length = i - start + 1;
-            if (json_protocol_record (buffer + start, length))
+            size_t line_start = i;
+
+            while (line_start > start && buffer[line_start - 1] != '\n')
+              --line_start;
+
+            if (json_protocol_record (buffer + line_start,
+                                      i - line_start + 1))
               {
-                fwrite (buffer + start, 1, length, json_stream);
+                if (start < line_start)
+                  json_output_group (target, is_err, buffer + start,
+                                     line_start - start);
+                fwrite (buffer + line_start, 1, i - line_start + 1,
+                        json_stream);
                 fflush (json_stream);
+                start = i + 1;
               }
-            else
-              json_output (target, is_err, buffer + start, length);
-            start = i + 1;
           }
 
       if (start < used)
-        json_output (target, is_err, buffer + start, used - start);
+        json_output_group (target, is_err, buffer + start, used - start);
     }
 
   free (buffer);

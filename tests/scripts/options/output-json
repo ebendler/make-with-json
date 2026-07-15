@@ -24,9 +24,10 @@ for $line (split(/\n/, $output)) {
 die "missing make_start event\n" unless $output =~ /"event":"make_start"/;
 die "missing target_start event\n" unless $output =~ /"event":"target_start",".*"target":"all"/;
 die "missing command event\n" unless $output =~ /"event":"command",".*"will_execute":true/;
-die "missing stdout output event\n" unless $output =~ /"stream":"stdout","text":"hello\\n"/;
+die "missing stdout output event\n"
+  unless $output =~ /"stream":"stdout","output_id":\d+,"chunk":0,"is_final":true,"text":"hello\\n"/;
 die "missing stderr diagnostic event\n"
-  unless $output =~ /"event":"diagnostic",".*"stream":"stderr","text":"problem\\n"/;
+  unless $output =~ /"event":"diagnostic",".*"stream":"stderr","output_id":\d+,"chunk":0,"is_final":true,"text":"problem\\n"/;
 die "missing successful target_finish event\n"
   unless $output =~ /"event":"target_finish",".*"status":"success"/;
 die "missing successful make_finish event\n"
@@ -87,6 +88,38 @@ die "missing recursive Make event\n"
   unless $output =~ /"makelevel":1/;
 die "missing recursive output\n"
   unless $output =~ /"text":"nested\\n"/;
+
+$makefile = &get_tmpfile;
+open(MAKEFILE, "> $makefile") or die "open: $!\n";
+print MAKEFILE <<'EOF';
+grouped:
+	@printf '%s\n' 'first line' 'second line' >&2
+sarif:
+	@printf '%s\n' '{' '  "$$schema": "sarif",' '  "version": "2.1.0"' '}' >&2
+chunks:
+	@perl -e 'print "x" x 70000, "\n"' >&2
+EOF
+close(MAKEFILE) or die "close: $!\n";
+
+$log = &get_logfile;
+&run_make_with_options($makefile, ['--output=json', 'grouped'], $log);
+$output = &read_file_into_string($log);
+die "multi-line diagnostic was split\n"
+  unless $output =~ /"event":"diagnostic".*"target":"grouped".*"stream":"stderr","output_id":\d+,"chunk":0,"is_final":true,"text":"first line\\nsecond line\\n"/;
+
+$log = &get_logfile;
+&run_make_with_options($makefile, ['--output=json', 'sarif'], $log);
+$output = &read_file_into_string($log);
+die "structured diagnostic was split\n"
+  unless $output =~ /"event":"diagnostic".*"target":"sarif".*"stream":"stderr","output_id":\d+,"chunk":0,"is_final":true,"text":"\{\\n  \\\"\$schema\\\": \\\"sarif\\\",\\n  \\\"version\\\": \\\"2\.1\.0\\\"\\n\}\\n"/;
+
+$log = &get_logfile;
+&run_make_with_options($makefile, ['--output=json', 'chunks'], $log);
+$output = &read_file_into_string($log);
+die "large diagnostic is missing its first chunk\n"
+  unless $output =~ /"event":"diagnostic".*"target":"chunks".*"stream":"stderr","output_id":\d+,"chunk":0,"is_final":false/;
+die "large diagnostic is missing its final chunk\n"
+  unless $output =~ /"event":"diagnostic".*"target":"chunks".*"stream":"stderr","output_id":\d+,"chunk":1,"is_final":true/;
 
  ++$tests_run;
  ++$tests_passed;
