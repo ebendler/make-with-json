@@ -282,6 +282,14 @@ static struct stringlist *eval_strings = 0;
 
 static int print_usage_flag = 0;
 
+/* If nonzero, print guidance intended for non-interactive clients.  */
+
+static int print_agent_help_flag = 0;
+
+/* Requested output format.  Currently only "json" is supported.  */
+
+static char *output_option = 0;
+
 /* Command line warning flags.  */
 
 static struct stringlist *warn_flags = 0;
@@ -376,6 +384,10 @@ static const char *const usage[] =
   -O[TYPE], --output-sync[=TYPE]\n\
                               Synchronize output of parallel jobs by TYPE.\n"),
     N_("\
+  --output=FORMAT             Use FORMAT for structured output (json).\n"),
+    N_("\
+  --agent-help                Print guidance for non-interactive clients.\n"),
+    N_("\
   -p, --print-data-base       Print make's internal database.\n"),
     N_("\
   -q, --question              Run no recipe; exit status says if up to date.\n"),
@@ -464,6 +476,8 @@ static struct command_switch switches[] =
     { 'e', flag, &env_overrides, 1, 1, 0, 0, 0, 0, "environment-overrides", 0 },
     { 'E', strlist, &eval_strings, 1, 0, 0, 0, 0, 0, "eval", 0 },
     { 'h', flag, &print_usage_flag, 0, 0, 0, 0, 0, 0, "help", 0 },
+    { CHAR_MAX+15, flag, &print_agent_help_flag, 0, 0, 0, 0, 0, 0,
+      "agent-help", 0 },
     { 'i', flag, &ignore_errors_flag, 1, 1, 0, 0, 0, 0, "ignore-errors", 0 },
     { 'k', flag, &keep_going_flag, 1, 1, 0, 0, 0, &default_keep_going_flag,
       "keep-going", &keep_going_origin },
@@ -495,6 +509,7 @@ static struct command_switch switches[] =
       &default_load_average, "load-average", 0 },
     { 'o', filename, &old_files, 0, 0, 0, 0, 0, 0, "old-file", 0 },
     { 'O', string, &output_sync_option, 1, 1, 0, 0, "target", 0, "output-sync", 0 },
+    { CHAR_MAX+16, string, &output_option, 1, 1, 0, 0, 0, 0, "output", 0 },
     { 'W', filename, &new_files, 0, 0, 0, 0, 0, 0, "what-if", 0 },
 
     /* These are long-style options.  */
@@ -901,6 +916,28 @@ decode_output_sync_flags (void)
 #endif
 }
 
+static void
+validate_output_mode (void)
+{
+  if (!output_option)
+    return;
+
+  if (!streq (output_option, "json"))
+    OS (fatal, NILF, _("unknown output format '%s'"), output_option);
+
+  if (output_sync_option)
+    O (fatal, NILF, _("--output=json cannot be combined with --output-sync"));
+
+  if (print_usage_flag || print_agent_help_flag || print_version_flag
+      || print_targets_flag || print_data_base_flag || debug_flag)
+    O (fatal, NILF,
+       _("--output=json cannot be combined with an informational option"));
+
+#if MK_OS_DOS || MK_OS_VMS
+  O (fatal, NILF, _("--output=json is not supported on this platform"));
+#endif
+}
+
 /* Print a nice usage method and exit.  */
 
 static void NORETURN
@@ -931,6 +968,24 @@ print_usage (int bad)
   fprintf (usageto, _("Report bugs to <bug-make@gnu.org>\n"));
 
   die (bad ? MAKE_FAILURE : MAKE_SUCCESS);
+}
+
+static void NORETURN
+print_agent_help (void)
+{
+  fputs ("## BRIEF\n"
+         "Machine-readable execution output for non-interactive clients.\n\n"
+         "## EXAMPLES\n"
+         "  make --output=json target\n"
+         "  make --output=json --dry-run target\n\n"
+         "## AI_CONTEXT\n"
+         "- --output=json writes newline-delimited JSON events to stdout.\n"
+         "- Make completes in this invocation; it does not prompt for input.\n"
+         "- Use --dry-run to preview recipes without running them.\n"
+         "- Exit status: 0 success, 1 only for an out-of-date -q query,\n"
+         "  and 2 for an error.\n",
+         stdout);
+  die (MAKE_SUCCESS);
 }
 
 #if MK_OS_W32
@@ -1626,8 +1681,17 @@ main (int argc, char **argv, char **envp)
       arg_job_slots = env_slots;
   }
 
+  validate_output_mode ();
+
+  output_json = output_option != NULL;
+  if (output_json)
+    output_json_enable ();
+
   if (print_usage_flag)
     print_usage (0);
+
+  if (print_agent_help_flag)
+    print_agent_help ();
 
   /* Print version information, and exit.  */
   if (print_version_flag)
@@ -1678,7 +1742,7 @@ main (int argc, char **argv, char **envp)
 #endif
 
   /* Reset in case the switches changed our minds.  */
-  syncing = (output_sync == OUTPUT_SYNC_LINE
+  syncing = (output_json || output_sync == OUTPUT_SYNC_LINE
              || output_sync == OUTPUT_SYNC_TARGET);
 
   if (make_sync.syncout && ! syncing)
@@ -1821,6 +1885,9 @@ main (int argc, char **argv, char **envp)
     }
 
   define_variable_cname ("CURDIR", current_directory, o_file, 0);
+
+  if (output_json)
+    output_json_start ();
 
   /* Construct the list of include directories to search.
      This will check for existence so it must be done after chdir.  */
@@ -2091,6 +2158,8 @@ main (int argc, char **argv, char **envp)
     decode_env_switches (STRING_SIZE_TUPLE ("MFLAGS"));
 #endif
 
+    validate_output_mode ();
+
     /* If -j is not set in the makefile, or it was set on the command line,
        reset to use the previous value.  */
     if (arg_job_slots == INVALID_JOB_SLOTS || argv_slots != INVALID_JOB_SLOTS)
@@ -2110,7 +2179,7 @@ main (int argc, char **argv, char **envp)
       }
 
     /* Reset in case the switches changed our mind.  */
-    syncing = (output_sync == OUTPUT_SYNC_LINE
+    syncing = (output_json || output_sync == OUTPUT_SYNC_LINE
                || output_sync == OUTPUT_SYNC_TARGET);
 
     if (make_sync.syncout && ! syncing)
@@ -2211,7 +2280,7 @@ main (int argc, char **argv, char **envp)
   /* If we're not using parallel jobs, then we don't need output sync.
      This is so people can enable output sync in GNUMAKEFLAGS or similar, but
      not have it take effect unless parallel builds are enabled.  */
-  if (syncing && job_slots == 1)
+  if (syncing && !output_json && job_slots == 1)
     {
       OUTPUT_UNSET ();
       output_close (&make_sync);
@@ -2219,7 +2288,7 @@ main (int argc, char **argv, char **envp)
       output_sync = OUTPUT_SYNC_NONE;
     }
 
-  if (syncing)
+  if (syncing && !output_json)
     {
       /* If there is no mutex we're the base: create one.  Else parse it.  */
       if (!sync_mutex)
@@ -3886,6 +3955,8 @@ die (int status)
         }
 
       output_close (NULL);
+
+      output_json_finish (status);
 
       osync_clear ();
 

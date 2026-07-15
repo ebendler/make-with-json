@@ -9001,6 +9001,23 @@ determines that some target is not already up to date.
 @xref{Instead of Execution, ,Instead of Executing Recipes}.
 @end table
 
+@subsection Agent Output
+
+GNU Make normally writes human-readable output.  For non-interactive clients,
+@option{--output=json} writes a newline-delimited JSON event stream to standard
+output.  The stream uses schema version 1 and includes Make lifecycle, target,
+command, output, diagnostic, and completion events.  Recipe output is captured
+and represented as event text; invalid UTF-8 is replaced with U+FFFD.
+
+This mode is inherited by recursive @code{make} invocations.  Records produced
+by recursive Make are forwarded as events; other recipe output remains output
+data.  Do not combine @option{--output=json} with @option{--output-sync}.
+
+Use @option{--agent-help} for a short summary of this interface, dry-run
+behavior, and exit statuses.  GNU Make runs synchronously and does not prompt
+for confirmation; use @option{--dry-run} to preview recipes without running
+them.
+
 @menu
 * Makefile Arguments::          How to specify which makefile to use.
 * Goals::                       How to use goal arguments to specify which

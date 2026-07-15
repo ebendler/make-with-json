@@ -1,0 +1,94 @@
+#                                                                    -*-perl-*-
+
+$description = "Test the --output=json event stream.";
+
+$details = "Verify that JSON mode emits lifecycle, command, output, and target events.\n";
+
+$makefile = &get_tmpfile;
+open(MAKEFILE, "> $makefile") or die "open: $!\n";
+print MAKEFILE <<'EOF';
+all: ; @echo hello; echo problem >&2
+EOF
+close(MAKEFILE) or die "close: $!\n";
+
+$log = &get_logfile;
+&run_make_with_options($makefile, ['--output=json'], $log);
+$output = &read_file_into_string($log);
+
+for $line (split(/\n/, $output)) {
+  next if $line eq '';
+  die "non-JSON protocol line: $line\n"
+    unless $line =~ /^\{"protocol":"gnu-make-json-v1","schema_version":1,/;
+}
+
+die "missing make_start event\n" unless $output =~ /"event":"make_start"/;
+die "missing target_start event\n" unless $output =~ /"event":"target_start",".*"target":"all"/;
+die "missing command event\n" unless $output =~ /"event":"command",".*"will_execute":true/;
+die "missing stdout output event\n" unless $output =~ /"stream":"stdout","text":"hello\\n"/;
+die "missing stderr diagnostic event\n"
+  unless $output =~ /"event":"diagnostic",".*"stream":"stderr","text":"problem\\n"/;
+die "missing successful target_finish event\n"
+  unless $output =~ /"event":"target_finish",".*"status":"success"/;
+die "missing successful make_finish event\n"
+  unless $output =~ /"event":"make_finish",".*"status":0,"is_success":true/;
+
+$log = &get_logfile;
+&run_make_with_options($makefile, ['--output=json', '--dry-run'], $log);
+$output = &read_file_into_string($log);
+die "dry-run command is not marked as skipped\n"
+  unless $output =~ /"event":"command",".*"will_execute":false/;
+die "dry-run ran the recipe\n" if $output =~ /"text":"hello\\n"/;
+
+$error_makefile = &get_tmpfile;
+open(MAKEFILE, "> $error_makefile") or die "open: $!\n";
+print MAKEFILE '$(error makefile failure)' . "\n";
+close(MAKEFILE) or die "close: $!\n";
+
+$log = &get_logfile;
+&run_make_with_options($error_makefile, ['--output=json'], $log, 512);
+$output = &read_file_into_string($log);
+
+for $line (split(/\n/, $output)) {
+  next if $line eq '';
+  die "non-JSON diagnostic line: $line\n"
+    unless $line =~ /^\{"protocol":"gnu-make-json-v1","schema_version":1,/;
+}
+
+die "missing Make diagnostic event\n"
+  unless $output =~ /"event":"diagnostic".*"text":".*makefile failure/;
+die "missing failed make_finish event\n"
+  unless $output =~ /"event":"make_finish".*"status":2,"is_success":false/;
+
+$submakefile = &get_tmpfile;
+open(MAKEFILE, "> $submakefile") or die "open: $!\n";
+print MAKEFILE "sub: ; \@echo nested\n";
+close(MAKEFILE) or die "close: $!\n";
+
+$makefile = &get_tmpfile;
+open(MAKEFILE, "> $makefile") or die "open: $!\n";
+print MAKEFILE "all: recurse ordinary\n";
+print MAKEFILE "recurse: ; +\$(MAKE) --no-print-directory -f $submakefile\n";
+print MAKEFILE "ordinary: ; \@echo ordinary\n";
+close(MAKEFILE) or die "close: $!\n";
+
+$log = &get_logfile;
+&run_make_with_options($makefile, ['--output=json', '-j2'], $log);
+$output = &read_file_into_string($log);
+
+for $line (split(/\n/, $output)) {
+  next if $line eq '';
+  die "non-JSON recursive line: $line\n"
+    unless $line =~ /^\{"protocol":"gnu-make-json-v1","schema_version":1,/;
+}
+
+die "missing ordinary parallel output\n"
+  unless $output =~ /"text":"ordinary\\n"/;
+die "missing recursive Make event\n"
+  unless $output =~ /"makelevel":1/;
+die "missing recursive output\n"
+  unless $output =~ /"text":"nested\\n"/;
+
+ ++$tests_run;
+ ++$tests_passed;
+
+1;

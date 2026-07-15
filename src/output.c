@@ -42,8 +42,229 @@ this program.  If not, see <https://www.gnu.org/licenses/>.  */
 
 #include "os.h"
 
+extern char *directory_before_chdir;
+
 struct output *output_context = NULL;
 unsigned int stdio_traced = 0;
+int output_json = 0;
+
+static FILE *json_stream;
+
+#define JSON_PROTOCOL "gnu-make-json-v1"
+
+static void
+json_string (FILE *stream, const char *value, size_t length)
+{
+  size_t i;
+
+  fputc ('"', stream);
+  for (i = 0; i < length; ++i)
+    {
+      unsigned char c = (unsigned char) value[i];
+
+      if (c == '"' || c == '\\')
+        {
+          fputc ('\\', stream);
+          fputc (c, stream);
+        }
+      else if (c == '\b')
+        fputs ("\\b", stream);
+      else if (c == '\f')
+        fputs ("\\f", stream);
+      else if (c == '\n')
+        fputs ("\\n", stream);
+      else if (c == '\r')
+        fputs ("\\r", stream);
+      else if (c == '\t')
+        fputs ("\\t", stream);
+      else if (c < 0x20)
+        fprintf (stream, "\\u%04x", c);
+      else if (c < 0x80)
+        fputc (c, stream);
+      else
+        {
+          size_t count = 0;
+          size_t j;
+
+          if (c >= 0xc2 && c <= 0xdf)
+            count = 2;
+          else if (c >= 0xe0 && c <= 0xef)
+            count = 3;
+          else if (c >= 0xf0 && c <= 0xf4)
+            count = 4;
+
+          if (count == 0 || i + count > length)
+            {
+              fputs ("\\uFFFD", stream);
+              continue;
+            }
+
+          for (j = 1; j < count; ++j)
+            if (((unsigned char) value[i + j] & 0xc0) != 0x80)
+              break;
+
+          if (j != count
+              || (c == 0xe0 && (unsigned char) value[i + 1] < 0xa0)
+              || (c == 0xed && (unsigned char) value[i + 1] > 0x9f)
+              || (c == 0xf0 && (unsigned char) value[i + 1] < 0x90)
+              || (c == 0xf4 && (unsigned char) value[i + 1] > 0x8f))
+            {
+              fputs ("\\uFFFD", stream);
+              continue;
+            }
+
+          fwrite (value + i, 1, count, stream);
+          i += count - 1;
+        }
+    }
+  fputc ('"', stream);
+}
+
+static void
+json_event_start (const char *event)
+{
+  unsigned long pid;
+
+  if (!json_stream)
+    return;
+
+#if MK_OS_W32
+  pid = (unsigned long) GetCurrentProcessId ();
+#else
+  pid = (unsigned long) getpid ();
+#endif
+
+  fputs ("{\"protocol\":\"" JSON_PROTOCOL
+         "\",\"schema_version\":1,\"event\":", json_stream);
+  json_string (json_stream, event, strlen (event));
+  fprintf (json_stream, ",\"process_id\":%lu,\"makelevel\":%u",
+           pid, makelevel);
+}
+
+static void
+json_event_end (void)
+{
+  fputs ("}\n", json_stream);
+  fflush (json_stream);
+}
+
+static void
+json_target (const char *target)
+{
+  fputs (",\"target\":", json_stream);
+  json_string (json_stream, target ? target : "", target ? strlen (target) : 0);
+}
+
+static void
+json_output (const char *target, int is_err, const char *text, size_t length)
+{
+  if (!json_stream || !length)
+    return;
+
+  json_event_start (is_err ? "diagnostic" : "output");
+  if (target)
+    json_target (target);
+  fputs (",\"stream\":", json_stream);
+  json_string (json_stream, is_err ? "stderr" : "stdout",
+               is_err ? 6 : 6);
+  fputs (",\"text\":", json_stream);
+  json_string (json_stream, text, length);
+  json_event_end ();
+}
+
+static void
+json_error_from_errno (const char *target, const char *operation)
+{
+  char *message = format (NULL, 0, "%s: %s\n", operation, strerror (errno));
+
+  json_output (target, 1, message, strlen (message));
+}
+
+void
+output_json_enable (void)
+{
+  int fd;
+
+  if (json_stream)
+    return;
+
+  fd = dup (FD_STDOUT);
+  if (fd < 0)
+    O (fatal, NILF, _("cannot duplicate stdout for JSON output"));
+
+  json_stream = fdopen (fd, "w");
+  if (!json_stream)
+    {
+      close (fd);
+      O (fatal, NILF, _("cannot open JSON output stream"));
+    }
+}
+
+void
+output_json_start (void)
+{
+  const char *cwd = (starting_directory ? starting_directory
+                     : directory_before_chdir ? directory_before_chdir : "");
+
+  if (!json_stream)
+    return;
+
+  json_event_start ("make_start");
+  fputs (",\"cwd\":", json_stream);
+  json_string (json_stream, cwd, strlen (cwd));
+  json_event_end ();
+}
+
+void
+output_json_finish (int status)
+{
+  if (!json_stream)
+    return;
+
+  json_event_start ("make_finish");
+  fprintf (json_stream, ",\"status\":%d,\"is_success\":%s",
+           status, status == 0 ? "true" : "false");
+  json_event_end ();
+}
+
+void
+output_json_target_start (const char *target)
+{
+  if (!json_stream)
+    return;
+
+  json_event_start ("target_start");
+  json_target (target);
+  json_event_end ();
+}
+
+void
+output_json_target_finish (const char *target, int success)
+{
+  if (!json_stream)
+    return;
+
+  json_event_start ("target_finish");
+  json_target (target);
+  fputs (success ? ",\"status\":\"success\"" : ",\"status\":\"failed\"",
+         json_stream);
+  json_event_end ();
+}
+
+void
+output_json_command (const char *target, const char *command, int execute)
+{
+  if (!json_stream)
+    return;
+
+  json_event_start ("command");
+  json_target (target);
+  fputs (",\"command\":", json_stream);
+  json_string (json_stream, command, strlen (command));
+  fputs (execute ? ",\"will_execute\":true" : ",\"will_execute\":false",
+         json_stream);
+  json_event_end ();
+}
 
 #define OUTPUT_NONE (-1)
 
@@ -54,6 +275,12 @@ static void
 _outputs (struct output *out, int is_err, const char *msg)
 {
   FILE *f;
+
+  if (output_json)
+    {
+      json_output (out ? out->target : NULL, is_err, msg, strlen (msg));
+      return;
+    }
 
   if (out && out->syncout)
     {
@@ -187,6 +414,73 @@ pump_from_tmp (int from, FILE *to)
 #endif
 }
 
+static int
+json_protocol_record (const char *text, size_t length)
+{
+  static const char prefix[] =
+    "{\"protocol\":\"" JSON_PROTOCOL "\",\"schema_version\":1,";
+
+  return length >= sizeof (prefix) - 1
+    && memcmp (text, prefix, sizeof (prefix) - 1) == 0
+    && text[length - 1] == '\n';
+}
+
+static void
+json_pump_from_tmp (int from, const char *target, int is_err)
+{
+  char *buffer = NULL;
+  size_t allocated = 0;
+  size_t used = 0;
+
+  if (lseek (from, 0, SEEK_SET) == -1)
+    json_error_from_errno (target, "lseek");
+
+  while (1)
+    {
+      int length;
+
+      if (used + 8192 > allocated)
+        {
+          allocated = allocated ? allocated * 2 : 8192;
+          while (allocated < used + 8192)
+            allocated *= 2;
+          buffer = xrealloc (buffer, allocated);
+        }
+
+      EINTRLOOP (length, read (from, buffer + used, allocated - used));
+      if (length < 0)
+        json_error_from_errno (target, "read");
+      if (length <= 0)
+        break;
+      used += length;
+    }
+
+  if (used)
+    {
+      size_t start = 0;
+      size_t i;
+
+      for (i = 0; i < used; ++i)
+        if (buffer[i] == '\n')
+          {
+            size_t length = i - start + 1;
+            if (json_protocol_record (buffer + start, length))
+              {
+                fwrite (buffer + start, 1, length, json_stream);
+                fflush (json_stream);
+              }
+            else
+              json_output (target, is_err, buffer + start, length);
+            start = i + 1;
+          }
+
+      if (start < used)
+        json_output (target, is_err, buffer + start, used - start);
+    }
+
+  free (buffer);
+}
+
 /* Returns a file descriptor to a temporary file, that will be automatically
    deleted on exit.  */
 int
@@ -233,7 +527,8 @@ setup_tmpfile (struct output *out)
 
   if (ANY_SET (io_state, IO_STDERR_OK))
     {
-      if (out->out != OUTPUT_NONE && ANY_SET (io_state, IO_COMBINED_OUTERR))
+      if (out->out != OUTPUT_NONE && !output_json
+          && ANY_SET (io_state, IO_COMBINED_OUTERR))
         out->err = out->out;
       else
         {
@@ -276,6 +571,15 @@ output_dump (struct output *out)
     {
       int traced = 0;
 
+      if (output_json)
+        {
+          if (outfd_not_empty)
+            json_pump_from_tmp (out->out, out->target, 0);
+          if (errfd_not_empty && out->err != out->out)
+            json_pump_from_tmp (out->err, out->target, 1);
+          goto reset;
+        }
+
       /* Try to acquire the semaphore.  If it fails, dump the output
          unsynchronized; still better than silently discarding it.
          We want to keep this lock for as little time as possible.  */
@@ -302,6 +606,7 @@ output_dump (struct output *out)
       /* Exit the critical section.  */
       osync_release ();
 
+    reset:
       /* Truncate and reset the output, in case we use it again.  */
       if (out->out != OUTPUT_NONE)
         {
@@ -329,7 +634,8 @@ output_init (struct output *out)
   if (out)
     {
       out->out = out->err = OUTPUT_NONE;
-      out->syncout = !!output_sync;
+      out->target = NULL;
+      out->syncout = output_json || !!output_sync;
       return;
     }
 
@@ -555,6 +861,13 @@ pfatal_with_name (const char *name)
 void
 out_of_memory ()
 {
+  if (output_json)
+    {
+      json_output (NULL, 1, program, strlen (program));
+      json_output (NULL, 1, STRING_SIZE_TUPLE (": *** virtual memory exhausted\n"));
+      exit (MAKE_FAILURE);
+    }
+
   writebuf (FD_STDOUT, program, strlen (program));
   writebuf (FD_STDOUT, STRING_SIZE_TUPLE (": *** virtual memory exhausted\n"));
   exit (MAKE_FAILURE);

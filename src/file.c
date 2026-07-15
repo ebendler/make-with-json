@@ -419,7 +419,14 @@ remove_intermediates (int sig)
                       DB (DB_BASIC, (_("Removing intermediate files...\n")));
                     if (!run_silent)
                       {
-                        if (! doneany)
+                        if (output_json)
+                          {
+                            outputs (0, format (NULL, 0,
+                                                doneany ? "%s\n" : "rm %s\n",
+                                                f->name));
+                            doneany = 1;
+                          }
+                        else if (! doneany)
                           {
                             fputs ("rm ", stdout);
                             doneany = 1;
@@ -432,7 +439,7 @@ remove_intermediates (int sig)
                   }
                 if (status < 0)
                   {
-                    if (doneany)
+                    if (doneany && !output_json)
                       fputs ("\n", stdout);
                     fflush (stdout);
                     perror_with_name ("unlink: ", f->name);

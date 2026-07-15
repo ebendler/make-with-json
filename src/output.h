@@ -19,10 +19,12 @@ struct output
     int out;
     int err;
     unsigned int syncout:1;     /* True if we want to synchronize output.  */
+    const char *target;          /* Target which owns this output, if any.  */
  };
 
 extern struct output *output_context;
 extern unsigned int stdio_traced;
+extern int output_json;
 
 #define FD_STDIN  (fileno (stdin))
 #define FD_STDOUT (fileno (stdout))
@@ -49,6 +51,15 @@ void output_start (void);
 
 /* Show a message on stdout or stderr.  Will start the output if needed.  */
 void outputs (int is_err, const char *msg);
+
+/* Write events for the --output=json protocol.  These are no-ops unless
+   output_json is enabled.  */
+void output_json_enable (void);
+void output_json_start (void);
+void output_json_finish (int status);
+void output_json_target_start (const char *target);
+void output_json_target_finish (const char *target, int success);
+void output_json_command (const char *target, const char *command, int execute);
 
 #if defined(NO_OUTPUT_SYNC)
 # define output_dump(_o) (void)(0)

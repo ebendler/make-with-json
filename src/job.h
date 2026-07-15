@@ -63,6 +63,7 @@ struct child
     unsigned int  recursive:1;  /* Nonzero for recursive command ('+' etc.)  */
     unsigned int  jobslot:1;    /* Nonzero if it's reserved a job slot.  */
     unsigned int  dontcare:1;   /* Saved dontcare flag.  */
+    unsigned int  json_target_started:1; /* Target start event emitted.  */
   };
 
 extern struct child *children;

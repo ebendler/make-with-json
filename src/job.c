@@ -1036,6 +1036,10 @@ reap_children (int block, int err)
       /* Synchronize any remaining parallel output.  */
       output_dump (&c->output);
 
+      if (output_json && c->json_target_started)
+        output_json_target_finish (c->file->name,
+                                   c->file->update_status == us_success);
+
       /* At this point c->file->update_status is success or failed.  But
          c->file->command_state is still cs_running if all the commands
          ran; notice_finished_file looks for cs_running to tell it that
@@ -1322,8 +1326,10 @@ start_job_command (struct child *child)
   /* Are we going to synchronize this command's output?  Do so if either we're
      in SYNC_RECURSE mode or this command is not recursive.  We'll also check
      output_sync separately below in case it changes due to error.  */
-  child->output.syncout = output_sync && (output_sync == OUTPUT_SYNC_RECURSE
-                                          || NONE_SET (flags, COMMANDS_RECURSE));
+  child->output.syncout = output_json || (output_sync
+                                          && (output_sync == OUTPUT_SYNC_RECURSE
+                                              || NONE_SET (flags, COMMANDS_RECURSE)));
+  child->output.target = child->file->name;
 
   OUTPUT_SET (&child->output);
 
@@ -1333,8 +1339,19 @@ start_job_command (struct child *child)
     output_dump (&child->output);
 
   /* Print the command if appropriate.  */
-  if (just_print_flag || ISDB (DB_PRINT)
-      || (NONE_SET (flags, COMMANDS_SILENT) && !run_silent))
+  if (output_json)
+    {
+      if (!child->json_target_started)
+        {
+          output_json_target_start (child->file->name);
+          child->json_target_started = 1;
+        }
+      output_json_command (child->file->name, p,
+                           !(just_print_flag
+                             && NONE_SET (flags, COMMANDS_RECURSE)));
+    }
+  else if (just_print_flag || ISDB (DB_PRINT)
+           || (NONE_SET (flags, COMMANDS_SILENT) && !run_silent))
     OS (message, 0, "%s", p);
 
   /* Tell update_goal_chain that a command has been started on behalf of
@@ -1549,12 +1566,13 @@ start_job_command (struct child *child)
         {
           int i;
           unblock_sigs ();
-          fprintf (stderr,
-                   _("process_easy() failed to launch process (e=%ld)\n"),
-                   process_last_err (hPID));
+          outputs (1, format (NULL, 0,
+                              _("process_easy() failed to launch process (e=%ld)\n"),
+                              process_last_err (hPID)));
           for (i = 0; argv[i]; i++)
-            fprintf (stderr, "%s ", argv[i]);
-          fprintf (stderr, _("\nCounted %d args in failed launch\n"), i);
+            outputs (1, format (NULL, 0, "%s ", argv[i]));
+          outputs (1, format (NULL, 0,
+                              _("\nCounted %d args in failed launch\n"), i));
           child->pid = -1;
         }
   }
@@ -2521,11 +2539,13 @@ exec_command (char **argv, char **envp)
   if (hPID == INVALID_HANDLE_VALUE)
     {
       int i;
-      fprintf (stderr, _("process_easy() failed to launch process (e=%ld)\n"),
-               process_last_err (hPID));
+      outputs (1, format (NULL, 0,
+                          _("process_easy() failed to launch process (e=%ld)\n"),
+                          process_last_err (hPID)));
       for (i = 0; argv[i]; i++)
-          fprintf (stderr, "%s ", argv[i]);
-      fprintf (stderr, _("\nCounted %d args in failed launch\n"), i);
+        outputs (1, format (NULL, 0, "%s ", argv[i]));
+      outputs (1, format (NULL, 0,
+                          _("\nCounted %d args in failed launch\n"), i));
       exit (EXIT_FAILURE);
     }
 
@@ -2540,8 +2560,9 @@ exec_command (char **argv, char **envp)
       exit_code = process_exit_code (hWaitPID);
 
       if (err)
-          fprintf (stderr, "make (e=%d, rc=%d): %s\n",
-                   err, exit_code, map_windows32_error_to_string (err));
+        outputs (1, format (NULL, 0, "make (e=%d, rc=%d): %s\n",
+                            err, exit_code,
+                            map_windows32_error_to_string (err)));
 
       /* cleanup process */
       process_cleanup (hWaitPID);
@@ -2553,9 +2574,9 @@ exec_command (char **argv, char **envp)
         {
           char *pidstr = xstrdup (pid2str ((pid_t)hWaitPID));
 
-          fprintf (stderr,
-                   _("make reaped child pid %s, still waiting for pid %s\n"),
-                   pidstr, pid2str ((pid_t)hPID));
+          outputs (1, format (NULL, 0,
+                              _("make reaped child pid %s, still waiting for pid %s\n"),
+                              pidstr, pid2str ((pid_t)hPID)));
           free (pidstr);
         }
     }
